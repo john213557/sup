@@ -1,59 +1,52 @@
- elseif shotCount>0 and index==shotCount%2+1 and now-burstStart<2 and burstRate==s.rate then
-  shotCount+=1
-  if shotCount==4 then
-   local db,tac=gun(1),gun(2)
-   if db and tac and math.abs(db.ShootingCooldown.Value*s.rate-0.177)<0.001 and math.abs(tac.ShootingCooldown.Value*s.rate-0.3)<0.001 then
-    local ms=math.round((now-burstStart)*1000)
-    if #s.bursts>=30 then table.remove(s.bursts,1) end
-    table.insert(s.bursts,{burstRate,ms})
-    s.lastBurst=string.format("Last 4 shots   ·   %.1f×   ·   %d ms",burstRate,ms)
-   end
-   shotCount=0
-  end
- else shotCount=0 end
-end
-local settle,missingSince,retryAt,attempts,pending=0,nil,0,0,0
-local function latency()
- return math.clamp(2*p:GetNetworkPing()+0.045,0.09,0.35)
-end
-local turn,ready,loading,deadline,lastAmmo,lastTry
-local cache=setmetatable({},{__mode='k'})
-local function toggle(k)
- cancel()
- s[k]=not s[k]
-end
-local function cooldown(t)
- return t.ShootingCooldown.Value
-end
-local function advance(i)
- if i==1 then turn=2
- elseif i==2 and s.rev and gun(1) and gun(1).Ammo.Value==0 and gun(3) then turn=3
- else turn=1 end
-end
-bind(u.InputBegan,function(input,processed)
- if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.MouseButton2 or input.KeyCode==Enum.KeyCode.R then stopIdle(false) end
- if processed or u:GetFocusedTextBox() then return end
- if input.KeyCode==Enum.KeyCode.F6 then toggle("enabled") return end
- if input.KeyCode==Enum.KeyCode.F7 then toggle("rev") return end
- if input.KeyCode==Enum.KeyCode.F8 then s.toggleStream() return end
- if input.UserInputType~=Enum.UserInputType.MouseButton1 or not safe() then return end
- local c=p.Character
- local t=c and c:FindFirstChildOfClass("Tool")
- local i=t and table.find(names,t.Name)
- if not i or (i==3 and not s.holdRev) or not t:FindFirstChild("Ammo") then return end
- if current==t and (i~=3 or soloRev) and (loading or batch) then s.held=true return end
- cancel()
- settle=0 missingSince=nil attempts=0 pending=os.clock()+latency()
- soloRev=i==3
- character=c current=t s.held=true s.state="Running" s.error=nil
- shotCount=0 batch=false turn=1 loading=nil ready=os.clock()+(s.fast and 0 or 0.04) lastTry=os.clock()
- lastAmmo=math.max(cache[t] or 0,t.Ammo.Value)
-end)
-bind(u.InputEnded,function(input)
- if input.UserInputType==Enum.UserInputType.MouseButton1 then s.held=false release() end
-end)
-bind(u.WindowFocusReleased,function() focused=false cancel() end)
-bind(u.WindowFocused,function() focused=true idleAt=os.clock()+s.idleDelay end)
-bind(gui.MenuOpened,cancel)
 local function step()
- if not safe() or character~=p.Character then cancel() return end
+ if not current then return end
+ if not safe() or character~=p.Character or current.Parent~=character then cancel() return end
+ local h=character:FindFirstChildOfClass("Humanoid")
+ if not h or h.Health<=0 then cancel() return end
+ local now=os.clock()
+ if pulse and now>=s.up then release() end
+ if not u:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then s.held=false release() end
+ local ammo=current.Ammo.Value
+ if ammo<lastAmmo then nextShot[current]=now+current.ShootingCooldown.Value end
+ lastAmmo=ammo
+ if now<ready then return end
+ local b=character:FindFirstChild("BodyEffects")
+ if b and b:FindFirstChild("Reload") and b.Reload.Value then return end
+ if reloading then
+  if ammo<=0 then
+   if now>deadline then cancel() s.state="reload timeout" end
+   return
+  end
+  reloading=nil
+ end
+ if b and b:FindFirstChild("GunFiring") and b.GunFiring.Value then return end
+ local t=s.held and not batch and choose(false)
+ if t then
+  if t~=current then equip(t,h,now) return end
+  if t.Enabled and not pulse and now>=(nextShot[t] or 0) then
+   pulse=t s.up=now+0.035 nextShot[t]=now+t.ShootingCooldown.Value
+   t:Activate()
+  end
+  return
+ end
+ batch=true
+ local empty=choose(true)
+ if not empty then
+  if s.held and choose(false) then batch=false return end
+  if home and home.Parent==p.Backpack then h:EquipTool(home) end
+  cancel() return
+ end
+ if empty~=current then equip(empty,h,now) return end
+ if u:IsKeyDown(Enum.KeyCode.R) then return end
+ release()
+ reloading=true deadline=now+5
+ vim:SendKeyEvent(true,Enum.KeyCode.R,false,game)
+ vim:SendKeyEvent(false,Enum.KeyCode.R,false,game)
+end
+bind(game:GetService("RunService").Heartbeat,function()
+ if current then
+  local ok,err=pcall(step)
+  if not ok then cancel() s.error=tostring(err) end
+ end
+end)
+notify()
