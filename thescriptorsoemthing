@@ -1,52 +1,612 @@
+if game.PlaceId~=138014591158268 then return end
+local p=game.Players.LocalPlayer
+local u=game:GetService("UserInputService")
+local gui=game:GetService("GuiService")
+local vim=game:GetService("VirtualInputManager")
+local names={"[Double-Barrel SG]","[TacticalShotgun]","[Revolver]"}
+local env=getgenv()
+local previous=env.ZhdRotation
+local enabledBefore=not previous or previous.enabled
+if env.ZhdRotation then env.ZhdRotation.stop() end
+local s={enabled=enabledBefore,rev=previous and previous.rev or false,held=false,state="idle",connections={}}
+env.ZhdRotation=s
+local current,character,pulse,panel
+local refreshLabels,markerFolder
+s.fast=not previous or previous.fast~=false
+s.version=19
+s.holdRev=not previous or previous.holdRev~=false
+local soloRev=false
+s.idleReload=not previous or previous.idleReload~=false
+s.idleDelay=previous and previous.idleDelay or 1.5
+local idle,focused,observed=nil,true,nil
+local idleAt=os.clock()+s.idleDelay
+local function stopIdle(restore,delay)
+ local job=idle
+ idle=nil idleAt=os.clock()+(delay or s.idleDelay)
+ if not job then return end
+ s.state="idle"
+ if restore and p.Character==job.c and job.tool.Parent==job.c then
+  if not job.home then job.h:UnequipTools()
+  elseif job.home.Parent==p.Backpack then job.h:EquipTool(job.home) end
+ end
+end
+s.streamMode=previous and previous.streamMode or false
+function s.toggleStream()
+ s.streamMode=not s.streamMode
+ panel.Enabled=not s.streamMode
+ if refreshLabels then refreshLabels() end
+end
+s.topOff=previous and previous.topOff or false
+s.speed=previous and previous.speed or 3
+local presets={1,2,3,4}
+s.rate=previous and previous.rate or 1
+local lastConfirmed=-math.huge
+local nextShot={}
+local function release()
+ if pulse then local t=pulse pulse=nil pcall(function() t:Deactivate() end) end
+end
+local function cancel()
+ stopIdle(true)
+ release()
+ current=nil s.held=false s.state="idle"
+end
+function s.stop()
+ cancel()
+ for _,v in s.connections do v:Disconnect() end
+ if markerFolder then markerFolder:Destroy() end
+ if panel then panel:Destroy() end
+ s.enabled=false
+end
+local function bind(signal,fn)
+ table.insert(s.connections,signal:Connect(fn))
+end
+local function safe()
+ return s.enabled and not u:GetFocusedTextBox() and not gui.MenuIsOpen
+end
+local function gun(i)
+ local t=character:FindFirstChild(names[i]) or p.Backpack:FindFirstChild(names[i])
+ if t and t:IsA("Tool") and t:FindFirstChild("Ammo") then return t end
+end
+local labels={"DB","TAC","REV"}
+local batch=false
+local burstStart,shotCount,burstRate=0,0,0
+s.bursts={}
+local function measure(index,now,ammo)
+ if index==1 and ammo==1 then
+  burstStart=now shotCount=1 burstRate=s.rate
+ elseif shotCount>0 and index==shotCount%2+1 and now-burstStart<2 and burstRate==s.rate then
+  shotCount+=1
+  if shotCount==4 then
+   local db,tac=gun(1),gun(2)
+   if db and tac and math.abs(db.ShootingCooldown.Value*s.rate-0.177)<0.001 and math.abs(tac.ShootingCooldown.Value*s.rate-0.3)<0.001 then
+    local ms=math.round((now-burstStart)*1000)
+    if #s.bursts>=30 then table.remove(s.bursts,1) end
+    table.insert(s.bursts,{burstRate,ms})
+    s.lastBurst=string.format("Last 4 shots   ·   %.1f×   ·   %d ms",burstRate,ms)
+   end
+   shotCount=0
+  end
+ else shotCount=0 end
+end
+local settle,missingSince,retryAt,attempts,pending=0,nil,0,0,0
+local function latency()
+ return math.clamp(2*p:GetNetworkPing()+0.045,0.09,0.35)
+end
+local turn,ready,loading,deadline,lastAmmo,lastTry
+local cache=setmetatable({},{__mode='k'})
+local function toggle(k)
+ cancel()
+ s[k]=not s[k]
+end
+local function cooldown(t)
+ return t.ShootingCooldown.Value
+end
+local function advance(i)
+ if i==1 then turn=2
+ elseif i==2 and s.rev and gun(1) and gun(1).Ammo.Value==0 and gun(3) then turn=3
+ else turn=1 end
+end
+bind(u.InputBegan,function(input,processed)
+ if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.MouseButton2 or input.KeyCode==Enum.KeyCode.R then stopIdle(false) end
+ if processed or u:GetFocusedTextBox() then return end
+ if input.KeyCode==Enum.KeyCode.F6 then toggle("enabled") return end
+ if input.KeyCode==Enum.KeyCode.F7 then toggle("rev") return end
+ if input.KeyCode==Enum.KeyCode.F8 then s.toggleStream() return end
+ if input.UserInputType~=Enum.UserInputType.MouseButton1 or not safe() then return end
+ local c=p.Character
+ local t=c and c:FindFirstChildOfClass("Tool")
+ local i=t and table.find(names,t.Name)
+ if not i or (i==3 and not s.holdRev) or not t:FindFirstChild("Ammo") then return end
+ if current==t and (i~=3 or soloRev) and (loading or batch) then s.held=true return end
+ cancel()
+ settle=0 missingSince=nil attempts=0 pending=os.clock()+latency()
+ soloRev=i==3
+ character=c current=t s.held=true s.state="Running" s.error=nil
+ shotCount=0 batch=false turn=1 loading=nil ready=os.clock()+(s.fast and 0 or 0.04) lastTry=os.clock()
+ lastAmmo=math.max(cache[t] or 0,t.Ammo.Value)
+end)
+bind(u.InputEnded,function(input)
+ if input.UserInputType==Enum.UserInputType.MouseButton1 then s.held=false release() end
+end)
+bind(u.WindowFocusReleased,function() focused=false cancel() end)
+bind(u.WindowFocused,function() focused=true idleAt=os.clock()+s.idleDelay end)
+bind(gui.MenuOpened,cancel)
 local function step()
- if not current then return end
- if not safe() or character~=p.Character or current.Parent~=character then cancel() return end
+ if not safe() or character~=p.Character then cancel() return end
+ if current.Parent~=character then
+  missingSince=missingSince or os.clock()
+  if character:FindFirstChildOfClass("Tool") or os.clock()-missingSince>0.18 then cancel() end
+  return
+ end
+ missingSince=nil
  local h=character:FindFirstChildOfClass("Humanoid")
  if not h or h.Health<=0 then cancel() return end
  local now=os.clock()
  if pulse and now>=s.up then release() end
  if not u:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then s.held=false release() end
  local ammo=current.Ammo.Value
- if ammo<lastAmmo then nextShot[current]=now+current.ShootingCooldown.Value end
+ local index=table.find(names,current.Name)
+ if ammo<lastAmmo then
+  release()
+  nextShot[current]=math.max(lastTry,now-latency())+cooldown(current)
+  lastConfirmed=math.max(lastTry,now-latency())
+  pending=0
+  measure(index,now,ammo)
+  if not soloRev then advance(index) end
+  ready=now+(s.fast and 0 or cooldown(current))
+ end
  lastAmmo=ammo
  if now<ready then return end
  local b=character:FindFirstChild("BodyEffects")
- if b and b:FindFirstChild("Reload") and b.Reload.Value then return end
- if reloading then
-  if ammo<=0 then
-   if now>deadline then cancel() s.state="reload timeout" end
+ local busy=b and b:FindFirstChild("Reload") and b.Reload.Value
+ if loading and now>deadline then cancel() s.state="Reload timed out" return end
+ if busy then
+  settle=now+0.06
+  retryAt=now+0.25
+  return
+ end
+ if now<settle then return end
+ if loading then
+  if ammo<loading then
+   if now<retryAt or attempts>=3 then return end
+  else
+   attempts=0
+   ready=now+0.035
+   loading=nil
    return
   end
-  reloading=nil
  end
- if b and b:FindFirstChild("GunFiring") and b.GunFiring.Value then return end
- local t=s.held and not batch and choose(false)
- if t then
-  if t~=current then equip(t,h,now) return end
-  if t.Enabled and not pulse and now>=(nextShot[t] or 0) then
-   pulse=t s.up=now+0.035 nextShot[t]=now+t.ShootingCooldown.Value
-   t:Activate()
+ if now<pending then return end
+ local firing=b and b:FindFirstChild("GunFiring") and b.GunFiring.Value
+ local quick=s.fast and s.rate>2 and s.held and index<=2 and (turn==1 or turn==2)
+ if firing and not quick then return end
+ local target,db,tac
+ if soloRev then
+  target=3
+  batch=ammo<=0 or (not s.held and s.topOff and ammo<current.MaxAmmo.Value)
+  if not s.held and not batch then cancel() return end
+ else
+ db,tac=gun(1),gun(2)
+ if not db or not tac then cancel() s.state="Need DB and Tac" return end
+ if turn==3 and not gun(3) then turn=1 end
+ if not s.held or (turn==1 and (db.Ammo.Value==0 or tac.Ammo.Value==0)) then batch=true end
+ target=turn
+ if batch then
+  if db.Ammo.Value==0 or (s.topOff and db.Ammo.Value<db.MaxAmmo.Value) then target=1
+  elseif tac.Ammo.Value==0 or (s.topOff and tac.Ammo.Value<tac.MaxAmmo.Value) then target=2
+  elseif s.rev and gun(3) and gun(3).Ammo.Value==0 then target=3
+  else
+   batch=false turn=1 target=1
+   if not s.held then
+    if current~=db then h:EquipTool(db) end
+    cancel() return
+   end
+  end
+ end
+ end
+ local t=gun(target)
+ s.state=((batch or t.Ammo.Value==0) and "Reloading " or "Next  ·  ")..labels[target]
+ if firing and (batch or t.Ammo.Value<=0 or current==t) then return end
+ if current~=t then
+  release()
+  h:EquipTool(t)
+  current=t lastAmmo=t.Ammo.Value ready=now+((batch or lastAmmo<=0) and 0.065 or (quick and 0.01*(4-s.rate) or (s.fast and 0.02 or 0.075)))
+  lastTry=now-0.15
+  return
+ end
+ if batch or ammo<=0 then
+  if u:IsKeyDown(Enum.KeyCode.R) then return end
+  release()
+  if not loading then deadline=now+7 end
+  loading=current.MaxAmmo.Value
+  attempts+=1 retryAt=now+math.max(0.65,latency()*3)
+  vim:SendKeyEvent(true,Enum.KeyCode.R,false,game)
+  vim:SendKeyEvent(false,Enum.KeyCode.R,false,game)
+ elseif s.held and t.Enabled and not pulse and now>=(nextShot[t] or 0) and now-lastTry>=0.065 and (soloRev or now-lastConfirmed>=math.max(cooldown(db),cooldown(tac))/2) then
+  pulse=t s.up=now+0.025 lastTry=now
+  pending=now+latency()
+  t:Activate()
+ end
+end
+local function make(class,parent,props)
+ local obj=Instance.new(class)
+ for k,v in props do obj[k]=v end
+ obj.Parent=parent
+ return obj
+end
+local rgb=Color3.fromRGB
+local mint=rgb(100,236,194)
+local white=rgb(238,243,250)
+local muted=rgb(157,171,192)
+local dark=rgb(18,23,33)
+local function box(parent,x,y,w,height,color,r)
+ local o=make("Frame",parent,{Position=UDim2.fromOffset(x,y),Size=UDim2.fromOffset(w,height),BorderSizePixel=0,BackgroundColor3=color})
+ make("UICorner",o,{CornerRadius=UDim.new(0,r)})
+ return o
+end
+local function label(parent,x,y,w,h,value,color,size,bold,button)
+ return make(button and "TextButton" or "TextLabel",parent,{
+  Position=UDim2.fromOffset(x,y),Size=UDim2.fromOffset(w,h),BackgroundTransparency=1,
+  Text=value,TextColor3=color,TextSize=size,Font=bold and Enum.Font.GothamBold or Enum.Font.GothamMedium,
+  TextXAlignment=Enum.TextXAlignment.Left})
+end
+panel=make("ScreenGui",p.PlayerGui,{Name="ZHD_Rotation",Enabled=not s.streamMode,ResetOnSpawn=false,DisplayOrder=12})
+panel.ZIndexBehavior=Enum.ZIndexBehavior.Sibling
+local card=box(panel,24,110,246,528,dark,14)
+card.Active=true
+make("UIStroke",card,{Color=rgb(54,65,83),Thickness=1})
+box(card,16,20,8,8,mint,4)
+local head=label(card,32,4,170,40,"ZHD controls",white,16,true)
+head.Active=true
+local fold=label(card,213,4,28,40,"−",muted,22,true,true)
+local tabs=box(card,0,44,246,40,dark,10)
+local body=box(card,0,85,246,436,dark,12)
+body.Name="WeaponsPage"
+local esp=box(card,0,85,246,150,dark,12)
+esp.Name="ESPPage"
+s.esp=true
+s.throughWalls=true
+s.showNames=not previous or previous.showNames~=false
+s.showHealth=not previous or previous.showHealth~=false
+local collapsed=false
+local buttons={}
+s.page=previous and previous.page or "Weapons"
+local function layout()
+ tabs.Visible=not collapsed
+ body.Visible=not collapsed and s.page=="Weapons"
+ esp.Visible=not collapsed and s.page=="ESP"
+ card.Size=UDim2.fromOffset(246,collapsed and 46 or (body.Visible and 528 or 240))
+ fold.Text=collapsed and "+" or "−"
+ for name,btn in buttons do
+  btn.Parent.BackgroundColor3=s.page==name and mint or rgb(30,38,52)
+  btn.TextColor3=s.page==name and dark or muted
+ end
+end
+for i,title in {"Weapons","ESP"} do
+ local tile=box(tabs,16+(i-1)*110,0,104,30,dark,8)
+ local btn=label(tile,0,0,104,30,title,white,13,true,true)
+ btn.Name=title.."Tab"
+ btn.TextXAlignment=Enum.TextXAlignment.Center
+ buttons[title]=btn
+ bind(btn.Activated,function() s.page=title layout() end)
+end
+layout()
+local status=label(body,16,0,218,20,"Ready",mint,12,true)
+local counts,tracks={},{}
+for i,row in {{"esp","Enable ESP"},{"showNames","Player names"},{"showHealth","Health bars"},{"throughWalls","Through walls"}} do
+ local key=row[1]
+ local hit=label(esp,16,2+(i-1)*35,214,34,row[2],white,13,false,true)
+ hit.Name=key
+ local rail=box(hit,179,8,35,18,muted,9)
+ tracks[key]={rail,box(rail,3,3,12,12,dark,6)}
+ bind(hit.Activated,function() s[key]=not s[key] refreshLabels() end)
+end
+
+-- Native world-space labels track moving heads without a RenderStepped loop.
+markerFolder=make("Folder",p.PlayerGui,{Name="ZHD_VisibleLabels"})
+local players=game:GetService("Players")
+local markers={}
+local function removeMarker(pl)
+ local m=markers[pl]
+ if m then
+  m.frame:Destroy()
+  markers[pl]=nil
+ end
+end
+bind(players.PlayerRemoving,removeMarker)
+local function marker(pl,headPart)
+ local frame=make("BillboardGui",markerFolder,{Enabled=false,Adornee=headPart,Size=UDim2.fromOffset(180,26),
+  StudsOffsetWorldSpace=Vector3.new(0,headPart.Size.Y*0.5+1.15,0),AlwaysOnTop=s.throughWalls,LightInfluence=0,ResetOnSpawn=false})
+ local name=label(frame,0,0,180,18,pl.Name,white,13,true)
+ name.TextXAlignment=Enum.TextXAlignment.Center
+ name.TextStrokeTransparency=0.25
+ local back=box(frame,53,19,74,6,dark,3)
+ local bar=box(back,1,1,72,4,mint,2)
+ local m={frame=frame,name=name,back=back,bar=bar,head=headPart}
+ markers[pl]=m
+ return m
+end
+local params=RaycastParams.new()
+params.FilterType=Enum.RaycastFilterType.Exclude
+local priorCam,priorChar
+local activeLabels=false
+refreshLabels=function()
+ local cam=workspace.CurrentCamera
+ if not (panel.Enabled and s.esp and (s.showNames or s.showHealth) and cam) then
+  if activeLabels then
+   for _,m in markers do m.frame.Enabled=false end
+   activeLabels=false
   end
   return
  end
- batch=true
- local empty=choose(true)
- if not empty then
-  if s.held and choose(false) then batch=false return end
-  if home and home.Parent==p.Backpack then h:EquipTool(home) end
-  cancel() return
+ activeLabels=true
+ if priorCam~=cam or priorChar~=p.Character then
+  priorCam,priorChar=cam,p.Character
+  params.FilterDescendantsInstances={cam,p.Character}
  end
- if empty~=current then equip(empty,h,now) return end
- if u:IsKeyDown(Enum.KeyCode.R) then return end
- release()
- reloading=true deadline=now+5
- vim:SendKeyEvent(true,Enum.KeyCode.R,false,game)
- vim:SendKeyEvent(false,Enum.KeyCode.R,false,game)
+ local origin=cam.CFrame.Position
+ for _,pl in players:GetPlayers() do
+  if pl==p then continue end
+  local ch=pl.Character
+  local m=markers[pl]
+  local headPart=ch and ch:FindFirstChild("Head")
+  if m and m.head~=headPart then removeMarker(pl) m=nil end
+  local visible=false
+  if headPart and headPart.Transparency<1 and headPart.LocalTransparencyModifier<1 then
+   local pos=headPart.Position
+   local _,inView=cam:WorldToViewportPoint(pos)
+   if inView then
+    local hum=ch:FindFirstChildOfClass("Humanoid")
+    if hum and hum.Health>0 then
+     local hit=not s.throughWalls and workspace:Raycast(origin,pos-origin,params)
+     if not hit or hit.Instance:IsDescendantOf(ch) then
+      visible=true
+      m=m or marker(pl,headPart)
+      if m.frame.AlwaysOnTop~=s.throughWalls then m.frame.AlwaysOnTop=s.throughWalls end
+      if m.name.Visible~=s.showNames then m.name.Visible=s.showNames end
+      if m.back.Visible~=s.showHealth then m.back.Visible=s.showHealth end
+      if s.showHealth and (m.hp~=hum.Health or m.cap~=hum.MaxHealth) then
+       m.hp,m.cap=hum.Health,hum.MaxHealth
+       local ratio=math.clamp(m.hp/math.max(1,m.cap),0,1)
+       m.bar.Size=UDim2.fromOffset(math.round(72*ratio),4)
+       m.bar.BackgroundColor3=Color3.fromHSV(ratio*0.36,0.72,0.97)
+      end
+     end
+    end
+   end
+  end
+  if m and m.frame.Enabled~=visible then m.frame.Enabled=visible end
+ end
 end
+for i,name in labels do
+ local cell=box(body,16+(i-1)*73,26,68,38,rgb(30,38,52),8)
+ label(cell,7,0,33,38,name,muted,11,true)
+ counts[i]=label(cell,43,0,24,38,"–",white,15,true)
+end
+for i,row in {{"enabled","Auto cycle","F6"},{"fast","Fast swaps",""},{"rev","Rev after pairs","F7"},{"holdRev","Hold to fire Rev",""},{"topOff","Reload after shooting",""},{"idleReload","Idle reload",""}} do
+ local y=69+(i-1)*32
+ local key=row[1]
+ local hit=label(body,16,y,214,32,row[2],white,13,false,true)
+ label(hit,146,0,24,32,row[3],muted,11,true)
+ local rail=box(hit,179,7,35,18,muted,9)
+ tracks[key]={rail,box(rail,3,3,12,12,dark,6)}
+ bind(hit.Activated,function() toggle(key) end)
+end
+label(body,16,263,130,18,"Idle delay",muted,12,false)
+local function slider(y,name,steps,initial,formatValue,changed)
+local seconds=label(body,158,y,72,18,"",mint,13,true)
+seconds.Name=name.."Value"
+seconds.TextXAlignment=Enum.TextXAlignment.Right
+local rail=box(body,23,y+28,200,5,rgb(61,73,92),3)
+local fill=box(rail,0,0,0,5,mint,3)
+local knob=box(rail,0,-5,15,15,white,8)
+local pad=label(body,16,y+18,214,26,"",white,12,false,true)
+pad.Name=name.."Slider"
+pad.ZIndex=3
+local sliding
+local function setFraction(fraction)
+ local ticks=math.round(steps*math.clamp(fraction,0,1))
+ changed(ticks)
+ local px=math.round(200*ticks/steps)
+ fill.Size=UDim2.fromOffset(px,5)
+ knob.Position=UDim2.fromOffset(px-7,-5)
+ seconds.Text=formatValue(ticks)
+end
+local function slide(x)
+ setFraction((x-rail.AbsolutePosition.X)/math.max(1,rail.AbsoluteSize.X))
+end
+setFraction(initial/steps)
+bind(pad.InputBegan,function(input)
+ if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then
+  sliding=input
+  slide(input.Position.X)
+ end
+end)
+bind(u.InputChanged,function(input)
+ if sliding and (input==sliding or (sliding.UserInputType==Enum.UserInputType.MouseButton1 and input.UserInputType==Enum.UserInputType.MouseMovement)) then
+  slide(input.Position.X)
+ end
+end)
+bind(u.InputEnded,function(input)
+ if sliding and (input==sliding or input.UserInputType==Enum.UserInputType.MouseButton1) then sliding=nil end
+end)
+bind(u.WindowFocusReleased,function() sliding=nil end)
+return setFraction
+end
+slider(263,"IdleDelay",95,s.idleDelay*10-5,function(n) return string.format("%.1f s",(n+5)/10) end,function(n)
+ s.idleDelay=(5+n)/10
+ if not idle then idleAt=os.clock()+s.idleDelay end
+end)
+label(body,16,310,145,18,"DB + Tac speed",white,13,true)
+local rateChanged=0
+local setSpeed=slider(310,"ShotSpeed",35,s.rate*10-5,function(n) return string.format("%.1f×",(n+5)/10) end,function(n)
+ s.rate=(n+5)/10
+ s.speed=table.find(presets,s.rate) or 0
+ rateChanged=os.clock()
+end)
+local speedButtons={}
+for i,title in {"1×","2×","3×","4×"} do
+ local cell=box(body,16+(i-1)*55,357,49,29,dark,7)
+ local btn=label(cell,0,0,49,29,title,white,11,true,true)
+ btn.TextXAlignment=Enum.TextXAlignment.Center
+ speedButtons[i]=btn
+ bind(btn.Activated,function() setSpeed((presets[i]-0.5)/3.5) end)
+end
+local streamBar=box(body,16,396,214,32,rgb(30,38,52),8)
+local streamButton=label(streamBar,0,0,214,32,"Stream mode   •   F8 hide / show",white,12,true,true)
+streamButton.Name="StreamMode"
+streamButton.TextXAlignment=Enum.TextXAlignment.Center
+bind(streamButton.Activated,s.toggleStream)
+bind(fold.Activated,function() collapsed=not collapsed layout() end)
+local drag
+bind(head.InputBegan,function(input)
+ if input.UserInputType==Enum.UserInputType.MouseButton1 then
+  drag=Vector2.new(input.Position.X,input.Position.Y)-card.AbsolutePosition
+ end
+end)
+bind(u.InputChanged,function(input)
+ if drag and input.UserInputType==Enum.UserInputType.MouseMovement then
+  if not u:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then drag=nil return end
+  local size=panel.AbsoluteSize
+  card.Position=UDim2.fromOffset(math.clamp(input.Position.X-drag.X,0,math.max(0,size.X-246)),math.clamp(input.Position.Y-drag.Y,0,math.max(0,size.Y-528)))
+ end
+end)
+bind(u.InputEnded,function(input) if input.UserInputType==Enum.UserInputType.MouseButton1 then drag=nil end end)
+local previousSwitch={}
+local previousSpeed
+local function paint()
+ if not panel.Enabled or collapsed then return end
+ if previousSpeed~=s.speed then
+ previousSpeed=s.speed
+ for i,btn in speedButtons do
+  btn.Parent.BackgroundColor3=i==s.speed and mint or rgb(30,38,52)
+  btn.TextColor3=i==s.speed and dark or muted
+ end
+ end
+ if body.Visible then status.Text=not s.enabled and "Paused" or s.error and "Stopped • check controls" or s.state=="idle" and (s.lastBurst or "Ready   /   DB → TAC → DB → TAC") or s.state end
+ for k,pair in tracks do
+  if previousSwitch[k]==s[k] then continue end
+  previousSwitch[k]=s[k]
+  pair[1].BackgroundColor3=s[k] and mint or rgb(71,82,103)
+  pair[2].Position=UDim2.fromOffset(s[k] and 20 or 3,3)
+ end
+ if not body.Visible then return end
+ for i,name in names do
+  local t=(p.Character and p.Character:FindFirstChild(name)) or (p:FindFirstChild("Backpack") and p.Backpack:FindFirstChild(name))
+  counts[i].Text=t and t:FindFirstChild("Ammo") and tostring(t.Ammo.Value) or "–"
+  counts[i].TextColor3=t and t.Parent==p.Character and mint or white
+ end
+end
+local original=setmetatable({},{__mode="k"})
+local applied=setmetatable({},{__mode="k"})
+local function tune(t,rate)
+ if applied[t]==rate then return end
+ local v=t:FindFirstChild("ShootingCooldown")
+ local client=t:FindFirstChild("GunClientShotgun")
+ if not v or not client or not client.Enabled then return end
+ if not original[t] then original[t]=v.Value end
+ local desired=original[t]/rate
+ applied[t]=rate
+ if math.abs(v.Value-desired)<0.00001 then return end
+ client.Enabled=false
+ v.Value=desired
+ client.Enabled=true
+end
+local stopBase=s.stop
+function s.stop()
+ stopBase()
+ for t in original do if t.Parent then pcall(tune,t,1) end end
+end
+local function updateRates()
+ if os.clock()-rateChanged<0.25 or u:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then return end
+ local bag=p:FindFirstChild("Backpack")
+ if not bag then return end
+ for i=1,2 do
+  local t=bag:FindFirstChild(names[i])
+  local desired=s.enabled and s.rate or 1
+  if t then tune(t,desired)
+  elseif p.Character and focused and not gui.MenuIsOpen and not u:GetFocusedTextBox() then
+   local c=p.Character
+   local held=c:FindFirstChild(names[i])
+   local h=c:FindFirstChildOfClass("Humanoid")
+   local b=c:FindFirstChild("BodyEffects")
+   if held and h and h.Health>0 and applied[held]~=desired and not u:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) and not (b and ((b:FindFirstChild("Reload") and b.Reload.Value) or (b:FindFirstChild("GunFiring") and b.GunFiring.Value))) then
+    h:UnequipTools()
+    if held.Parent==bag then
+     tune(held,desired)
+     task.defer(function()
+      if env.ZhdRotation==s and p.Character==c and not c:FindFirstChildOfClass("Tool") and held.Parent==bag then h:EquipTool(held) end
+     end)
+    end
+   end
+  end
+ end
+end
+local function maintainAmmo()
+ local now=os.clock()
+ local c=p.Character
+ local h=c and c:FindFirstChildOfClass("Humanoid")
+ local bag=p:FindFirstChild("Backpack")
+ if not focused or not s.idleReload or not safe() or not bag or not h or h.Health<=0 then stopIdle(true) return end
+ local held=c:FindFirstChildOfClass("Tool")
+ if u:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) or u:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) or u:IsKeyDown(Enum.KeyCode.R) then stopIdle(false) return end
+ if idle and (idle.c~=c or idle.tool~=held) then stopIdle(false) return end
+ if not idle and held~=observed then observed=held idleAt=now+s.idleDelay end
+ if now<idleAt then return end
+ local b=c:FindFirstChild("BodyEffects")
+ if b and b:FindFirstChild("GunFiring") and b.GunFiring.Value then stopIdle(false) return end
+ if idle and now>idle.deadline then stopIdle(true,15) observed=c:FindFirstChildOfClass("Tool") return end
+ if b and b:FindFirstChild("Reload") and b.Reload.Value then
+  if idle then idle.sent=true idle.waitUntil=now+0.25 end
+  return
+ end
+ if idle and now<idle.waitUntil then return end
+ if idle and held.Ammo.Value<held.MaxAmmo.Value then
+  if not idle.sent then
+   idle.sent=true
+   vim:SendKeyEvent(true,Enum.KeyCode.R,false,game)
+   vim:SendKeyEvent(false,Enum.KeyCode.R,false,game)
+  end
+  return
+ end
+ for i,name in names do
+  local t=c:FindFirstChild(name) or bag:FindFirstChild(name)
+  if t and t:FindFirstChild("Ammo") and t:FindFirstChild("MaxAmmo") and t.Ammo.Value<t.MaxAmmo.Value then
+   idle=idle or {home=held,h=h,c=c}
+   idle.tool=t idle.sent=false idle.waitUntil=now+0.15 idle.deadline=now+9
+   s.state="Idle reload  ·  "..labels[i]
+   if held~=t then h:EquipTool(t) end
+   return
+  end
+ end
+ stopIdle(true)
+end
+local redraw=0
+local nextLabelCheck=0
 bind(game:GetService("RunService").Heartbeat,function()
  if current then
   local ok,err=pcall(step)
   if not ok then cancel() s.error=tostring(err) end
  end
+ local now=os.clock()
+ if current then
+  if current:FindFirstChild("Ammo") then cache[current]=current.Ammo.Value end
+ elseif now>=redraw then
+  local t=p.Character and p.Character:FindFirstChildOfClass("Tool")
+  if t and t:FindFirstChild("Ammo") then cache[t]=t.Ammo.Value end
+ end
+ if now<redraw then return end
+ redraw=now+0.1
+ if now>=nextLabelCheck and (activeLabels or (panel.Enabled and s.esp)) then
+  nextLabelCheck=now+0.18
+  local ok,err=pcall(refreshLabels)
+  if not ok then s.labelError=tostring(err) end
+ end
+ paint()
+ if not current then
+  if not idle then updateRates() end
+  local ok,err=pcall(maintainAmmo)
+  if not ok then stopIdle(true,15) s.error=tostring(err) end
+ end
 end)
-notify()
+paint()
