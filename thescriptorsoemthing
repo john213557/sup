@@ -1,0 +1,59 @@
+ elseif shotCount>0 and index==shotCount%2+1 and now-burstStart<2 and burstRate==s.rate then
+  shotCount+=1
+  if shotCount==4 then
+   local db,tac=gun(1),gun(2)
+   if db and tac and math.abs(db.ShootingCooldown.Value*s.rate-0.177)<0.001 and math.abs(tac.ShootingCooldown.Value*s.rate-0.3)<0.001 then
+    local ms=math.round((now-burstStart)*1000)
+    if #s.bursts>=30 then table.remove(s.bursts,1) end
+    table.insert(s.bursts,{burstRate,ms})
+    s.lastBurst=string.format("Last 4 shots   ·   %.1f×   ·   %d ms",burstRate,ms)
+   end
+   shotCount=0
+  end
+ else shotCount=0 end
+end
+local settle,missingSince,retryAt,attempts,pending=0,nil,0,0,0
+local function latency()
+ return math.clamp(2*p:GetNetworkPing()+0.045,0.09,0.35)
+end
+local turn,ready,loading,deadline,lastAmmo,lastTry
+local cache=setmetatable({},{__mode='k'})
+local function toggle(k)
+ cancel()
+ s[k]=not s[k]
+end
+local function cooldown(t)
+ return t.ShootingCooldown.Value
+end
+local function advance(i)
+ if i==1 then turn=2
+ elseif i==2 and s.rev and gun(1) and gun(1).Ammo.Value==0 and gun(3) then turn=3
+ else turn=1 end
+end
+bind(u.InputBegan,function(input,processed)
+ if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.MouseButton2 or input.KeyCode==Enum.KeyCode.R then stopIdle(false) end
+ if processed or u:GetFocusedTextBox() then return end
+ if input.KeyCode==Enum.KeyCode.F6 then toggle("enabled") return end
+ if input.KeyCode==Enum.KeyCode.F7 then toggle("rev") return end
+ if input.KeyCode==Enum.KeyCode.F8 then s.toggleStream() return end
+ if input.UserInputType~=Enum.UserInputType.MouseButton1 or not safe() then return end
+ local c=p.Character
+ local t=c and c:FindFirstChildOfClass("Tool")
+ local i=t and table.find(names,t.Name)
+ if not i or (i==3 and not s.holdRev) or not t:FindFirstChild("Ammo") then return end
+ if current==t and (i~=3 or soloRev) and (loading or batch) then s.held=true return end
+ cancel()
+ settle=0 missingSince=nil attempts=0 pending=os.clock()+latency()
+ soloRev=i==3
+ character=c current=t s.held=true s.state="Running" s.error=nil
+ shotCount=0 batch=false turn=1 loading=nil ready=os.clock()+(s.fast and 0 or 0.04) lastTry=os.clock()
+ lastAmmo=math.max(cache[t] or 0,t.Ammo.Value)
+end)
+bind(u.InputEnded,function(input)
+ if input.UserInputType==Enum.UserInputType.MouseButton1 then s.held=false release() end
+end)
+bind(u.WindowFocusReleased,function() focused=false cancel() end)
+bind(u.WindowFocused,function() focused=true idleAt=os.clock()+s.idleDelay end)
+bind(gui.MenuOpened,cancel)
+local function step()
+ if not safe() or character~=p.Character then cancel() return end
