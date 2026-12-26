@@ -6,14 +6,18 @@ local vim=game:GetService("VirtualInputManager")
 local names={"[Double-Barrel SG]","[TacticalShotgun]","[Revolver]"}
 local env=getgenv()
 local previous=env.ZhdRotation
+local oldGui=p.PlayerGui and p.PlayerGui:FindFirstChild("ZHD_Rotation")
+local oldCard=oldGui and oldGui:FindFirstChild("Frame")
+local savedPosition=oldCard and oldCard.Position
+local wasCollapsed=oldCard and oldCard.Size.Y.Offset==46 or false
 local enabledBefore=not previous or previous.enabled
-if env.ZhdRotation then env.ZhdRotation.stop() end
+if previous and type(previous.stop)=="function" then previous.stop() end
 local s={enabled=enabledBefore,rev=previous and previous.rev or false,held=false,state="idle",connections={}}
 env.ZhdRotation=s
 local current,character,pulse,panel
 local refreshLabels,markerFolder
 s.fast=not previous or previous.fast~=false
-s.version=19
+s.version=25
 s.holdRev=not previous or previous.holdRev~=false
 local soloRev=false
 s.idleReload=not previous or previous.idleReload~=false
@@ -25,9 +29,10 @@ local function stopIdle(restore,delay)
  idle=nil idleAt=os.clock()+(delay or s.idleDelay)
  if not job then return end
  s.state="idle"
- if restore and p.Character==job.c and job.tool.Parent==job.c then
+ if restore and p.Character==job.c and job.h.Parent==job.c and job.h.Health>0 and job.tool and job.tool.Parent==job.c then
   if not job.home then job.h:UnequipTools()
-  elseif job.home.Parent==p.Backpack then job.h:EquipTool(job.home) end
+  elseif job.home.Parent and job.home.Parent==p:FindFirstChild('Backpack') then job.h:EquipTool(job.home)
+  else job.h:UnequipTools() end
  end
 end
 s.streamMode=previous and previous.streamMode or false
@@ -41,7 +46,16 @@ s.speed=previous and previous.speed or 3
 local presets={1,2,3,4}
 s.rate=previous and previous.rate or 1
 local lastConfirmed=-math.huge
-local nextShot={}
+local blockedUntil=setmetatable({},{__mode="k"})
+local ignoreReloadUntil=-1
+local function requestReload()
+ if u:IsKeyDown(Enum.KeyCode.R) then return end
+ ignoreReloadUntil=os.clock()+0.12
+ local ok,err=pcall(function() vim:SendKeyEvent(true,Enum.KeyCode.R,false,game) end)
+ vim:SendKeyEvent(false,Enum.KeyCode.R,false,game)
+ if not ok then error(err) end
+end
+local nextShot=setmetatable({},{__mode="k"})
 local function release()
  if pulse then local t=pulse pulse=nil pcall(function() t:Deactivate() end) end
 end
@@ -51,6 +65,7 @@ local function cancel()
  current=nil s.held=false s.state="idle"
 end
 function s.stop()
+ s.stopped=true
  cancel()
  for _,v in s.connections do v:Disconnect() end
  if markerFolder then markerFolder:Destroy() end
@@ -61,11 +76,12 @@ local function bind(signal,fn)
  table.insert(s.connections,signal:Connect(fn))
 end
 local function safe()
- return s.enabled and not u:GetFocusedTextBox() and not gui.MenuIsOpen
+ return focused and s.enabled and not u:GetFocusedTextBox() and not gui.MenuIsOpen
 end
 local function gun(i)
- local t=character:FindFirstChild(names[i]) or p.Backpack:FindFirstChild(names[i])
- if t and t:IsA("Tool") and t:FindFirstChild("Ammo") then return t end
+ local bag=p:FindFirstChild('Backpack')
+ local t=character:FindFirstChild(names[i]) or (bag and bag:FindFirstChild(names[i]))
+ if t and t:IsA("Tool") and t:FindFirstChild("Ammo") and t:FindFirstChild("MaxAmmo") and t:FindFirstChild("ShootingCooldown") then return t end
 end
 local labels={"DB","TAC","REV"}
 local batch=false
@@ -107,8 +123,9 @@ local function advance(i)
  else turn=1 end
 end
 bind(u.InputBegan,function(input,processed)
- if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.MouseButton2 or input.KeyCode==Enum.KeyCode.R then stopIdle(false) end
  if processed or u:GetFocusedTextBox() then return end
+ if input.KeyCode==Enum.KeyCode.R and os.clock()<ignoreReloadUntil then return end
+ if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.MouseButton2 or input.KeyCode==Enum.KeyCode.R then stopIdle(false) end
  if input.KeyCode==Enum.KeyCode.F6 then toggle("enabled") return end
  if input.KeyCode==Enum.KeyCode.F7 then toggle("rev") return end
  if input.KeyCode==Enum.KeyCode.F8 then s.toggleStream() return end
@@ -116,7 +133,7 @@ bind(u.InputBegan,function(input,processed)
  local c=p.Character
  local t=c and c:FindFirstChildOfClass("Tool")
  local i=t and table.find(names,t.Name)
- if not i or (i==3 and not s.holdRev) or not t:FindFirstChild("Ammo") then return end
+ if not i or (i==3 and not s.holdRev) or not t:FindFirstChild("Ammo") or not t:FindFirstChild("MaxAmmo") or not t:FindFirstChild("ShootingCooldown") then return end
  if current==t and (i~=3 or soloRev) and (loading or batch) then s.held=true return end
  cancel()
  settle=0 missingSince=nil attempts=0 pending=os.clock()+latency()
@@ -144,7 +161,9 @@ local function step()
  local now=os.clock()
  if pulse and now>=s.up then release() end
  if not u:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then s.held=false release() end
+ if not current:FindFirstChild('Ammo') or not current:FindFirstChild('MaxAmmo') or not current:FindFirstChild('ShootingCooldown') then cancel() return end
  local ammo=current.Ammo.Value
+ if loading and ammo>lastAmmo then deadline=now+7 attempts=0 retryAt=now+0.65 end
  local index=table.find(names,current.Name)
  if ammo<lastAmmo then
   release()
@@ -159,7 +178,10 @@ local function step()
  if now<ready then return end
  local b=character:FindFirstChild("BodyEffects")
  local busy=b and b:FindFirstChild("Reload") and b.Reload.Value
- if loading and now>deadline then cancel() s.state="Reload timed out" return end
+ if loading and now>deadline then blockedUntil[current]=now+15 cancel() s.state="Reload timed out" return end
+ if not s.held and not loading and not batch and now>=pending and (busy or (b and b:FindFirstChild("GunFiring") and b.GunFiring.Value)) then
+  if now-lastTry>2 then cancel() return end
+ end
  if busy then
   settle=now+0.06
   retryAt=now+0.25
@@ -169,6 +191,11 @@ local function step()
  if loading then
   if ammo<loading then
    if now<retryAt or attempts>=3 then return end
+   if not u:IsKeyDown(Enum.KeyCode.R) then
+    attempts+=1 retryAt=now+0.8
+    requestReload()
+   end
+   return
   else
    attempts=0
    ready=now+0.035
@@ -205,6 +232,7 @@ local function step()
  end
  end
  local t=gun(target)
+ if not t then cancel() return end
  s.state=((batch or t.Ammo.Value==0) and "Reloading " or "Next  ·  ")..labels[target]
  if firing and (batch or t.Ammo.Value<=0 or current==t) then return end
  if current~=t then
@@ -220,8 +248,7 @@ local function step()
   if not loading then deadline=now+7 end
   loading=current.MaxAmmo.Value
   attempts+=1 retryAt=now+math.max(0.65,latency()*3)
-  vim:SendKeyEvent(true,Enum.KeyCode.R,false,game)
-  vim:SendKeyEvent(false,Enum.KeyCode.R,false,game)
+  requestReload()
  elseif s.held and t.Enabled and not pulse and now>=(nextShot[t] or 0) and now-lastTry>=0.065 and (soloRev or now-lastConfirmed>=math.max(cooldown(db),cooldown(tac))/2) then
   pulse=t s.up=now+0.025 lastTry=now
   pending=now+latency()
@@ -252,7 +279,8 @@ local function label(parent,x,y,w,h,value,color,size,bold,button)
 end
 panel=make("ScreenGui",p.PlayerGui,{Name="ZHD_Rotation",Enabled=not s.streamMode,ResetOnSpawn=false,DisplayOrder=12})
 panel.ZIndexBehavior=Enum.ZIndexBehavior.Sibling
-local card=box(panel,24,110,246,528,dark,14)
+local card=box(panel,24,48,246,528,dark,14)
+if savedPosition then card.Position=savedPosition end
 card.Active=true
 make("UIStroke",card,{Color=rgb(54,65,83),Thickness=1})
 box(card,16,20,8,8,mint,4)
@@ -264,18 +292,26 @@ local body=box(card,0,85,246,436,dark,12)
 body.Name="WeaponsPage"
 local esp=box(card,0,85,246,150,dark,12)
 esp.Name="ESPPage"
-s.esp=true
-s.throughWalls=true
+s.esp=not previous or previous.esp~=false
+s.throughWalls=not previous or previous.throughWalls~=false
 s.showNames=not previous or previous.showNames~=false
 s.showHealth=not previous or previous.showHealth~=false
-local collapsed=false
+local collapsed=wasCollapsed
 local buttons={}
 s.page=previous and previous.page or "Weapons"
+local function fitCard()
+ local size=panel.AbsoluteSize
+ if size.X<=0 or size.Y<=0 then return end
+ local pos=card.Position
+ card.Position=UDim2.fromOffset(math.clamp(pos.X.Offset,0,math.max(0,size.X-246)),math.clamp(pos.Y.Offset,0,math.max(0,size.Y-card.Size.Y.Offset)))
+end
+bind(panel:GetPropertyChangedSignal("AbsoluteSize"),fitCard)
 local function layout()
  tabs.Visible=not collapsed
  body.Visible=not collapsed and s.page=="Weapons"
  esp.Visible=not collapsed and s.page=="ESP"
  card.Size=UDim2.fromOffset(246,collapsed and 46 or (body.Visible and 528 or 240))
+ fitCard()
  fold.Text=collapsed and "+" or "−"
  for name,btn in buttons do
   btn.Parent.BackgroundColor3=s.page==name and mint or rgb(30,38,52)
@@ -331,6 +367,10 @@ params.FilterType=Enum.RaycastFilterType.Exclude
 local priorCam,priorChar
 local activeLabels=false
 refreshLabels=function()
+ if markerFolder.Parent~=p.PlayerGui then
+  table.clear(markers)
+  markerFolder=make("Folder",p.PlayerGui,{Name="ZHD_VisibleLabels"})
+ end
  local cam=workspace.CurrentCamera
  if not (panel.Enabled and s.esp and (s.showNames or s.showHealth) and cam) then
   if activeLabels then
@@ -423,6 +463,7 @@ bind(pad.InputBegan,function(input)
  end
 end)
 bind(u.InputChanged,function(input)
+ if not panel.Enabled or not body.Visible then sliding=nil return end
  if sliding and (input==sliding or (sliding.UserInputType==Enum.UserInputType.MouseButton1 and input.UserInputType==Enum.UserInputType.MouseMovement)) then
   slide(input.Position.X)
  end
@@ -465,10 +506,11 @@ bind(head.InputBegan,function(input)
  end
 end)
 bind(u.InputChanged,function(input)
+ if not panel.Enabled then drag=nil return end
  if drag and input.UserInputType==Enum.UserInputType.MouseMovement then
   if not u:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then drag=nil return end
   local size=panel.AbsoluteSize
-  card.Position=UDim2.fromOffset(math.clamp(input.Position.X-drag.X,0,math.max(0,size.X-246)),math.clamp(input.Position.Y-drag.Y,0,math.max(0,size.Y-528)))
+  card.Position=UDim2.fromOffset(math.clamp(input.Position.X-drag.X,0,math.max(0,size.X-246)),math.clamp(input.Position.Y-drag.Y,0,math.max(0,size.Y-card.Size.Y.Offset)))
  end
 end)
 bind(u.InputEnded,function(input) if input.UserInputType==Enum.UserInputType.MouseButton1 then drag=nil end end)
@@ -506,11 +548,13 @@ local function tune(t,rate)
  if not v or not client or not client.Enabled then return end
  if not original[t] then original[t]=v.Value end
  local desired=original[t]/rate
+ if math.abs(v.Value-desired)>=0.00001 then
+  client.Enabled=false
+  local ok,err=pcall(function() v.Value=desired end)
+  client.Enabled=true
+  if not ok then error(err) end
+ end
  applied[t]=rate
- if math.abs(v.Value-desired)<0.00001 then return end
- client.Enabled=false
- v.Value=desired
- client.Enabled=true
 end
 local stopBase=s.stop
 function s.stop()
@@ -530,13 +574,17 @@ local function updateRates()
    local held=c:FindFirstChild(names[i])
    local h=c:FindFirstChildOfClass("Humanoid")
    local b=c:FindFirstChild("BodyEffects")
-   if held and h and h.Health>0 and applied[held]~=desired and not u:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) and not (b and ((b:FindFirstChild("Reload") and b.Reload.Value) or (b:FindFirstChild("GunFiring") and b.GunFiring.Value))) then
+   if held and desired==1 and not original[held] then applied[held]=1 end
+   local client=held and held:FindFirstChild("GunClientShotgun")
+   if held and client and client.Enabled and held:FindFirstChild("ShootingCooldown") and h and h.Health>0 and applied[held]~=desired and not u:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) and not (b and ((b:FindFirstChild("Reload") and b.Reload.Value) or (b:FindFirstChild("GunFiring") and b.GunFiring.Value))) then
     h:UnequipTools()
     if held.Parent==bag then
-     tune(held,desired)
+     local ok,err=pcall(tune,held,desired)
      task.defer(function()
-      if env.ZhdRotation==s and p.Character==c and not c:FindFirstChildOfClass("Tool") and held.Parent==bag then h:EquipTool(held) end
+      if not s.stopped and env.ZhdRotation==s and p.Character==c and not c:FindFirstChildOfClass("Tool") and held.Parent==bag then h:EquipTool(held) end
      end)
+     if not ok then error(err) end
+     return true
     end
    end
   end
@@ -549,31 +597,39 @@ local function maintainAmmo()
  local bag=p:FindFirstChild("Backpack")
  if not focused or not s.idleReload or not safe() or not bag or not h or h.Health<=0 then stopIdle(true) return end
  local held=c:FindFirstChildOfClass("Tool")
- if u:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) or u:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) or u:IsKeyDown(Enum.KeyCode.R) then stopIdle(false) return end
+ if u:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) or u:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) or (u:IsKeyDown(Enum.KeyCode.R) and now>=ignoreReloadUntil) then stopIdle(false) return end
  if idle and (idle.c~=c or idle.tool~=held) then stopIdle(false) return end
  if not idle and held~=observed then observed=held idleAt=now+s.idleDelay end
  if now<idleAt then return end
  local b=c:FindFirstChild("BodyEffects")
  if b and b:FindFirstChild("GunFiring") and b.GunFiring.Value then stopIdle(false) return end
- if idle and now>idle.deadline then stopIdle(true,15) observed=c:FindFirstChildOfClass("Tool") return end
+ if idle and (now>idle.deadline or (idle.attempts>=3 and now>=idle.retry and held:FindFirstChild("Ammo") and held.Ammo.Value<=idle.last and not (b and b:FindFirstChild("Reload") and b.Reload.Value))) then
+  blockedUntil[idle.tool]=now+15
+  idle.waitUntil=now
+ end
  if b and b:FindFirstChild("Reload") and b.Reload.Value then
-  if idle then idle.sent=true idle.waitUntil=now+0.25 end
+  if idle and blockedUntil[held] then stopIdle(true,15) return end
+  if idle then idle.waitUntil=now+0.25 idle.retry=now+0.65 end
   return
  end
  if idle and now<idle.waitUntil then return end
- if idle and held.Ammo.Value<held.MaxAmmo.Value then
-  if not idle.sent then
-   idle.sent=true
-   vim:SendKeyEvent(true,Enum.KeyCode.R,false,game)
-   vim:SendKeyEvent(false,Enum.KeyCode.R,false,game)
+ if idle and (not held:FindFirstChild("Ammo") or not held:FindFirstChild("MaxAmmo")) then stopIdle(true) return end
+ if idle and not blockedUntil[held] and held.Ammo.Value<held.MaxAmmo.Value then
+  if held.Ammo.Value>idle.last then
+   idle.last=held.Ammo.Value idle.attempts=0 idle.deadline=now+9 idle.retry=now+0.7
+  end
+  if now>=idle.retry and idle.attempts<3 then
+   idle.attempts+=1 idle.retry=now+1
+   requestReload()
   end
   return
  end
  for i,name in names do
   local t=c:FindFirstChild(name) or bag:FindFirstChild(name)
-  if t and t:FindFirstChild("Ammo") and t:FindFirstChild("MaxAmmo") and t.Ammo.Value<t.MaxAmmo.Value then
+  if t and blockedUntil[t] and now>=blockedUntil[t] then blockedUntil[t]=nil end
+  if t and not blockedUntil[t] and t:FindFirstChild("Ammo") and t:FindFirstChild("MaxAmmo") and t.Ammo.Value<t.MaxAmmo.Value then
    idle=idle or {home=held,h=h,c=c}
-   idle.tool=t idle.sent=false idle.waitUntil=now+0.15 idle.deadline=now+9
+   idle.tool=t idle.attempts=0 idle.retry=now idle.last=t.Ammo.Value idle.waitUntil=now+0.15 idle.deadline=now+9
    s.state="Idle reload  ·  "..labels[i]
    if held~=t then h:EquipTool(t) end
    return
@@ -600,13 +656,19 @@ bind(game:GetService("RunService").Heartbeat,function()
  if now>=nextLabelCheck and (activeLabels or (panel.Enabled and s.esp)) then
   nextLabelCheck=now+0.18
   local ok,err=pcall(refreshLabels)
-  if not ok then s.labelError=tostring(err) end
+  s.labelError=not ok and tostring(err) or nil
  end
  paint()
  if not current then
-  if not idle then updateRates() end
+  if not idle then
+   local okRate,rateError=pcall(updateRates)
+   s.rateError=not okRate and tostring(rateError) or nil
+   if not okRate or rateError==true then return end
+  end
   local ok,err=pcall(maintainAmmo)
   if not ok then stopIdle(true,15) s.error=tostring(err) end
  end
 end)
 paint()
+
+
